@@ -48,8 +48,8 @@ def run_web():
 threading.Thread(target=run_web, daemon=True).start()
 
 print(f"INVEST AI started on port {PORT}", flush=True)
-bot.remove_webhook()
-print("Webhook удалён. Запускаем polling...", flush=True)
+bot.delete_webhook(drop_pending_updates=True)
+print("Webhook удалён успешно", flush=True)
 bot.infinity_polling(skip_pending=True)
 
 
