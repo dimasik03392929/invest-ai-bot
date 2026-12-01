@@ -1,19 +1,72 @@
 import os
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import logging
+import requests
 import telebot
 
-# Настройки
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+# -------------------------
+# НАСТРОЙКИ
+# -------------------------
+
 TOKEN = os.getenv("TELEGRAM_TOKEN")
 PORT = int(os.getenv("PORT", "8080"))
 
-if not TOKEN:
-    raise RuntimeError("Не задан TELEGRAM_TOKEN в Timeweb")
+logging.basicConfig(level=logging.INFO)
 
-# Создание бота
+if not TOKEN:
+    raise RuntimeError(
+        "Не задан TELEGRAM_TOKEN в переменных окружения Timeweb"
+    )
+
+# -------------------------
+# ПРОВЕРКА TELEGRAM TOKEN
+# -------------------------
+
+print("Проверяем Telegram-токен...", flush=True)
+
+try:
+    response = requests.get(
+        f"https://api.telegram.org/bot{TOKEN}/getMe",
+        timeout=20
+    )
+
+    print(
+        f"Результат проверки токена: HTTP {response.status_code}",
+        flush=True
+    )
+
+    data = response.json()
+
+    if not data.get("ok"):
+        print(
+            "Telegram отклонил токен: "
+            + str(data.get("description", "Неизвестная ошибка")),
+            flush=True
+        )
+        raise RuntimeError("Telegram не принял токен")
+
+    print(
+        "Токен принят. Бот: "
+        + data["result"]["username"],
+        flush=True
+    )
+
+except requests.RequestException as error:
+    print("Ошибка соединения с Telegram: " + str(error), flush=True)
+    raise
+
+# -------------------------
+# СОЗДАНИЕ БОТА
+# -------------------------
+
 bot = telebot.TeleBot(TOKEN)
 
-# Команда START
+# -------------------------
+# КОМАНДА START
+# -------------------------
+
 @bot.message_handler(commands=["start"])
 def start(message):
     bot.reply_to(
@@ -28,7 +81,10 @@ def start(message):
         "/help — помощь"
     )
 
-# Команда HELP
+# -------------------------
+# КОМАНДА HELP
+# -------------------------
+
 @bot.message_handler(commands=["help"])
 def help_command(message):
     bot.reply_to(
@@ -37,7 +93,10 @@ def help_command(message):
         "Напиши /start для начала."
     )
 
-# Остальные сообщения
+# -------------------------
+# ОСТАЛЬНЫЕ СООБЩЕНИЯ
+# -------------------------
+
 @bot.message_handler(func=lambda message: True)
 def answer(message):
     bot.reply_to(
@@ -45,8 +104,12 @@ def answer(message):
         "Принял запрос. INVEST AI готов к дальнейшей работе."
     )
 
-# HTTP-сервер для проверки Timeweb
+# -------------------------
+# HTTP-СЕРВЕР TIMEWEB
+# -------------------------
+
 class HealthHandler(BaseHTTPRequestHandler):
+
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
@@ -56,24 +119,45 @@ class HealthHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-def run_web():
-    server = HTTPServer(("0.0.0.0", PORT), HealthHandler)
-    print(f"HTTP server started on port {PORT}", flush=True)
-    server.serve_forever()
 
-# Запуск HTTP-сервера
+def run_web():
+    try:
+        server = HTTPServer(("0.0.0.0", PORT), HealthHandler)
+        print(
+            f"HTTP-сервер запущен на порту {PORT}",
+            flush=True
+        )
+        server.serve_forever()
+
+    except Exception as error:
+        print("Ошибка HTTP-сервера: " + str(error), flush=True)
+
+
 threading.Thread(
     target=run_web,
     daemon=True
 ).start()
 
-# Удаление старого Webhook
-print("Удаляем старый Webhook...", flush=True)
-bot.delete_webhook(drop_pending_updates=True)
-print("Webhook удалён успешно", flush=True)
+# -------------------------
+# УДАЛЕНИЕ WEBHOOK
+# -------------------------
 
-# Запуск Telegram
+print("Проверяем и удаляем старый Webhook...", flush=True)
+
+try:
+    bot.delete_webhook(drop_pending_updates=True)
+    print("Webhook удалён успешно", flush=True)
+
+except Exception as error:
+    print("Ошибка удаления Webhook: " + str(error), flush=True)
+    raise
+
+# -------------------------
+# ЗАПУСК TELEGRAM
+# -------------------------
+
 print("INVEST AI запускается...", flush=True)
+
 bot.infinity_polling(
     skip_pending=True,
     timeout=30,
