@@ -6,110 +6,110 @@ import telebot
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-# -------------------------
 # НАСТРОЙКИ
-# -------------------------
-
 TOKEN = os.getenv("TELEGRAM_TOKEN")
+AI_TOKEN = os.getenv("TIMEWEB_AI_TOKEN")
+AGENT_ACCESS_ID = "8e75daba-3c59-4428-b68c-b2c83a8c33fe"
 PORT = int(os.getenv("PORT", "8080"))
 
 logging.basicConfig(level=logging.INFO)
 
 if not TOKEN:
-    raise RuntimeError(
-        "Не задан TELEGRAM_TOKEN в переменных окружения Timeweb"
-    )
+    raise RuntimeError("Не задан TELEGRAM_TOKEN")
 
-# -------------------------
-# ПРОВЕРКА TELEGRAM TOKEN
-# -------------------------
-
-print("Проверяем Telegram-токен...", flush=True)
-
-try:
-    response = requests.get(
-        f"https://api.telegram.org/bot{TOKEN}/getMe",
-        timeout=20
-    )
-
-    print(
-        f"Результат проверки токена: HTTP {response.status_code}",
-        flush=True
-    )
-
-    data = response.json()
-
-    if not data.get("ok"):
-        print(
-            "Telegram отклонил токен: "
-            + str(data.get("description", "Неизвестная ошибка")),
-            flush=True
-        )
-        raise RuntimeError("Telegram не принял токен")
-
-    print(
-        "Токен принят. Бот: "
-        + data["result"]["username"],
-        flush=True
-    )
-
-except requests.RequestException as error:
-    print("Ошибка соединения с Telegram: " + str(error), flush=True)
-    raise
-
-# -------------------------
-# СОЗДАНИЕ БОТА
-# -------------------------
+if not AI_TOKEN:
+    raise RuntimeError("Не задан TIMEWEB_AI_TOKEN")
 
 bot = telebot.TeleBot(TOKEN)
 
-# -------------------------
-# КОМАНДА START
-# -------------------------
+# ПАМЯТЬ ДИАЛОГОВ
+chat_memory = {}
 
+# ЗАПРОС К AI-АГЕНТУ TIMEWEB
+def ask_ai(chat_id, message):
+    url = (
+        "https://api.timeweb.cloud/api/v1/cloud-ai/"
+        f"agents/{AGENT_ACCESS_ID}/call"
+    )
+
+    headers = {
+        "Authorization": f"Bearer {AI_TOKEN}",
+        "Content-Type": "application/json"
+    }
+
+    data = {"message": message}
+
+    parent_id = chat_memory.get(chat_id)
+    if parent_id:
+        data["parent_message_id"] = parent_id
+
+    try:
+        response = requests.post(
+            url,
+            headers=headers,
+            json=data,
+            timeout=120
+        )
+
+        response.raise_for_status()
+        result = response.json()
+
+        answer = result.get("message")
+        if not answer:
+            logging.error("Timeweb вернул ответ без текста: %s", result)
+            return "Агент не вернул текст ответа. Попробуй ещё раз."
+
+        if result.get("id"):
+            chat_memory[chat_id] = result["id"]
+
+        return answer
+
+    except requests.RequestException as error:
+        logging.exception("Ошибка обращения к AI")
+        return "Не удалось связаться с AI-агентом. Попробуй позже."
+
+# START
 @bot.message_handler(commands=["start"])
 def start(message):
     bot.reply_to(
         message,
-        "INVEST AI запущен!\n\n"
-        "Я помогу анализировать российский рынок.\n\n"
-        "Доступные команды:\n"
-        "/portfolio — анализ портфеля\n"
-        "/ozph — анализ Ozon Фармацевтики\n"
-        "/ydex — анализ Яндекса\n"
-        "/bonds — анализ облигаций\n"
-        "/help — помощь"
+        "INVEST AI подключён!\n\n"
+        "Теперь я могу передавать твои запросы AI-агенту.\n\n"
+        "Напиши, что хочешь проанализировать:\n"
+        "акции, облигации, портфель или рынок."
     )
 
-# -------------------------
-# КОМАНДА HELP
-# -------------------------
-
+# HELP
 @bot.message_handler(commands=["help"])
 def help_command(message):
     bot.reply_to(
         message,
-        "INVEST AI готов к работе!\n"
-        "Напиши /start для начала."
+        "INVEST AI — инвестиционный помощник.\n"
+        "Отправляй любой текстовый запрос для анализа.\n"
+        "/reset — начать новый диалог."
     )
 
-# -------------------------
-# ОСТАЛЬНЫЕ СООБЩЕНИЯ
-# -------------------------
+# СБРОС ПАМЯТИ
+@bot.message_handler(commands=["reset"])
+def reset(message):
+    chat_memory.pop(message.chat.id, None)
+    bot.reply_to(message, "Контекст диалога сброшен.")
 
+# ВСЕ ОСТАЛЬНЫЕ СООБЩЕНИЯ
 @bot.message_handler(func=lambda message: True)
 def answer(message):
-    bot.reply_to(
-        message,
-        "Принял запрос. INVEST AI готов к дальнейшей работе."
-    )
+    chat_id = message.chat.id
 
-# -------------------------
+    bot.send_chat_action(chat_id, "typing")
+
+    result = ask_ai(chat_id, message.text or "")
+
+    # Telegram ограничивает длину одного сообщения
+    for i in range(0, len(result), 4000):
+        bot.send_message(chat_id, result[i:i + 4000])
+
 # HTTP-СЕРВЕР TIMEWEB
-# -------------------------
-
 class HealthHandler(BaseHTTPRequestHandler):
-
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
@@ -119,43 +119,16 @@ class HealthHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-
 def run_web():
-    try:
-        server = HTTPServer(("0.0.0.0", PORT), HealthHandler)
-        print(
-            f"HTTP-сервер запущен на порту {PORT}",
-            flush=True
-        )
-        server.serve_forever()
+    server = HTTPServer(("0.0.0.0", PORT), HealthHandler)
+    server.serve_forever()
 
-    except Exception as error:
-        print("Ошибка HTTP-сервера: " + str(error), flush=True)
+threading.Thread(target=run_web, daemon=True).start()
 
-
-threading.Thread(
-    target=run_web,
-    daemon=True
-).start()
-
-# -------------------------
 # УДАЛЕНИЕ WEBHOOK
-# -------------------------
+bot.delete_webhook(drop_pending_updates=True)
 
-print("Проверяем и удаляем старый Webhook...", flush=True)
-
-try:
-    bot.delete_webhook(drop_pending_updates=True)
-    print("Webhook удалён успешно", flush=True)
-
-except Exception as error:
-    print("Ошибка удаления Webhook: " + str(error), flush=True)
-    raise
-
-# -------------------------
-# ЗАПУСК TELEGRAM
-# -------------------------
-
+# ЗАПУСК
 print("INVEST AI запускается...", flush=True)
 
 bot.infinity_polling(
